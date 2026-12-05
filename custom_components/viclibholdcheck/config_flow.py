@@ -27,6 +27,7 @@ from homeassistant.helpers.selector import (
 
 from .api import ApiError, AuthError, async_authenticate, async_get_holds
 from .const import (
+    APP_ID,
     CONF_APP_ID,
     CONF_CARD_NUMBER,
     CONF_DEVICE_ID,
@@ -46,7 +47,6 @@ USER_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_CARD_NUMBER): str,
         vol.Required(CONF_PIN): _SECRET,
-        vol.Required(CONF_APP_ID): str,
         vol.Required(CONF_LOCALE, default=DEFAULT_LOCALE): str,
     }
 )
@@ -86,6 +86,7 @@ class LibraryHoldsConfigFlow(ConfigFlow, domain=DOMAIN):
             data = {
                 **user_input,
                 CONF_CARD_NUMBER: user_input[CONF_CARD_NUMBER].strip(),
+                CONF_APP_ID: APP_ID,
                 CONF_DEVICE_ID: str(uuid.uuid4()).upper(),
             }
             await self.async_set_unique_id(data[CONF_CARD_NUMBER])
