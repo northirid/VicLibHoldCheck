@@ -3,11 +3,10 @@
     "step": {
       "user": {
         "title": "Victorian Libraries holds",
-        "description": "Log in with your library card number and PIN. The AppID is in the body of any request the Libraries Victoria app makes to Cat.asmx (see the README).",
+        "description": "Log in with your library card number and PIN, the same as in the Libraries Victoria app.",
         "data": {
           "card_number": "Library card number",
           "pin": "PIN",
-          "app_id": "AppID",
           "locale": "Locale"
         }
       },
@@ -21,7 +20,7 @@
     },
     "error": {
       "cannot_connect": "Could not reach the library service.",
-      "invalid_auth": "The library rejected the login (check card number, PIN and AppID)."
+      "invalid_auth": "The library rejected the login (check card number and PIN)."
     },
     "abort": {
       "already_configured": "This library card is already configured.",
