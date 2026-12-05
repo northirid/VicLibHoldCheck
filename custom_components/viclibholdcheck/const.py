@@ -16,7 +16,10 @@ APP_ID = "1c3fdc5a-d172-4cf3-84f9-168b0a79633f"
 CONF_CARD_NUMBER = "card_number"
 CONF_PIN = "pin"
 CONF_LOCALE = "locale"
-CONF_SCAN_INTERVAL = "scan_interval"  # minutes (options)
+
+# Options
+CONF_SCAN_INTERVAL = "scan_interval"  # minutes
+CONF_INCLUDE_LINKED = "include_linked"  # also read linked family accounts
 
 # Generated / derived and kept in the config entry
 CONF_APP_ID = "app_id"
@@ -25,6 +28,7 @@ CONF_USER_ID = "user_id"
 CONF_TEMPLATE_ID = "template_id"
 CONF_SESSION = "session"  # AuthToken, sent as the x-session header
 CONF_DEVICE_SESSION = "device_session"  # SessionID from LoginCheckSession
+CONF_ACCOUNTS = "accounts"  # [{"user_id": ..., "name": ...}], main account first
 
 DEFAULT_LOCALE = "en-AU"
 DEFAULT_SCAN_INTERVAL = 60
