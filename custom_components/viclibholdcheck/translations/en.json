@@ -30,9 +30,13 @@
   "options": {
     "step": {
       "init": {
-        "title": "Polling",
+        "title": "Options",
         "data": {
-          "scan_interval": "Poll interval (minutes)"
+          "scan_interval": "Poll interval (minutes)",
+          "include_linked": "Include linked family accounts"
+        },
+        "data_description": {
+          "include_linked": "Also read holds for the accounts linked to this one, each as its own device. Turn this on for the main account only."
         }
       }
     }
