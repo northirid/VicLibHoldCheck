@@ -1,0 +1,50 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Victorian Libraries holds",
+        "description": "Log in with your library card number and PIN. The AppID is in the body of any request the Libraries Victoria app makes to Cat.asmx (see the README).",
+        "data": {
+          "card_number": "Library card number",
+          "pin": "PIN",
+          "app_id": "AppID",
+          "locale": "Locale"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Library login failed",
+        "description": "The library rejected the login. Enter your current PIN.",
+        "data": {
+          "pin": "PIN"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach the library service.",
+      "invalid_auth": "The library rejected the login (check card number, PIN and AppID)."
+    },
+    "abort": {
+      "already_configured": "This library card is already configured.",
+      "reauth_successful": "Login updated."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Polling",
+        "data": {
+          "scan_interval": "Poll interval (minutes)"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "ready": { "name": "Holds ready for pickup" },
+      "in_transit": { "name": "Holds in transit" },
+      "placed": { "name": "Holds placed" },
+      "total": { "name": "Holds total" },
+      "pickup_deadline": { "name": "Earliest pickup deadline" }
+    }
+  }
+}
