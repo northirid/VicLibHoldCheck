@@ -20,7 +20,6 @@ Then: Settings → Devices & services → Add integration → *Victorian Librari
 |---|---|
 | Library card number | The barcode on your card |
 | PIN | Your library PIN |
-| AppID | Body field `AppID` in any request the app makes to `Cat.asmx` (capture with mitmproxy/mitmweb) |
 | Locale | Default `en-AU` |
 
 The integration generates its own device ID, logs in, and keeps the resulting session token. When the library rejects the session it logs in again automatically.
@@ -64,6 +63,7 @@ If the login is rejected, Home Assistant stops polling and asks you to re-authen
 
 Assumptions made from the captured traffic, any of which may need adjusting:
 
+- The `AppID` is a fixed value built into the Libraries Victoria app (see `const.py`).
 - The login response lists accounts under `d.Detail`, and the session token is that account's `AuthToken`, sent as the `x-session` header on later calls.
 - `TemplateID` for later calls is the account's `InstitutionAppID`.
 - `x-devicesession` / `SessionID` is a client-generated UUID.
