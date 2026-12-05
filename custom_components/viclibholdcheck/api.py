@@ -1,0 +1,193 @@
+"""Tiny client for the Libraries Victoria (Solus) catalogue API."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from datetime import UTC, datetime
+import random
+import re
+from typing import Any
+import uuid
+
+import aiohttp
+
+from .const import (
+    APP_BUILD,
+    APP_PACKAGE,
+    APP_VERSION,
+    CONF_APP_ID,
+    CONF_CARD_NUMBER,
+    CONF_DEVICE_ID,
+    CONF_DEVICE_SESSION,
+    CONF_LOCALE,
+    CONF_PIN,
+    CONF_SESSION,
+    CONF_TEMPLATE_ID,
+    CONF_USER_ID,
+    DEFAULT_LOCALE,
+    HOLDS_URL,
+    LOGIN_URL,
+    LOGIN_USER_AGENT,
+    ORIGIN,
+    USER_AGENT,
+)
+
+_DATE_RE = re.compile(r"/Date\((-?\d+)")
+_AUTH_HINTS = ("session", "login", "logged", "token", "auth", "expired")
+
+
+class ApiError(Exception):
+    """Generic API / connection problem."""
+
+
+class AuthError(ApiError):
+    """Credentials or session rejected."""
+
+
+def _parse_ms_date(value: str | None) -> datetime | None:
+    """Parse ASP.NET '/Date(1797166800000)/' into an aware datetime."""
+    if not value:
+        return None
+    match = _DATE_RE.search(value)
+    if not match:
+        return None
+    return datetime.fromtimestamp(int(match.group(1)) / 1000, tz=UTC)
+
+
+def _normalise(raw: Mapping[str, Any]) -> dict[str, Any]:
+    status = (raw.get("status") or "").strip()
+    return {
+        "hold_id": str(raw.get("holdID") or ""),
+        "title": raw.get("title"),
+        "author": raw.get("author"),
+        "status": status,
+        "status_code": raw.get("statusCode"),
+        "pickup_location": raw.get("pickupLocation"),
+        "pickup_expiry": _parse_ms_date(raw.get("pickupExpiry")),
+        "pickup_by": raw.get("pickupExpiryDisplay") or None,
+        "ready": bool(raw.get("readyForPickup") or raw.get("canBeCollected")),
+        "in_transit": "transit" in status.lower(),
+        "placed": status.upper() == "PLACED",
+    }
+
+
+async def _post(
+    session: aiohttp.ClientSession,
+    url: str,
+    headers: dict[str, str],
+    body: dict[str, Any],
+    *,
+    failure_is_auth: bool,
+) -> dict[str, Any]:
+    """POST and return the unwrapped ``d`` object, raising on any failure."""
+    try:
+        async with session.post(
+            url,
+            params={"rnd": str(random.random())},
+            headers=headers,
+            json=body,
+            timeout=aiohttp.ClientTimeout(total=30),
+        ) as resp:
+            if resp.status in (401, 403):
+                raise AuthError(f"HTTP {resp.status}")
+            if resp.status >= 400:
+                raise ApiError(f"HTTP {resp.status}")
+            payload = await resp.json(content_type=None)
+    except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+        raise ApiError(str(err)) from err
+
+    data = payload.get("d") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        raise ApiError("Unexpected response shape")
+
+    if data.get("status") != "success":
+        message = str(data.get("statusmessage") or data.get("status") or "")
+        if failure_is_auth or any(hint in message.lower() for hint in _AUTH_HINTS):
+            raise AuthError(message or "Rejected by library service")
+        raise ApiError(message or "API reported failure")
+
+    return data
+
+
+async def async_authenticate(
+    session: aiohttp.ClientSession, conf: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Log in with card number + PIN.
+
+    Returns the derived values to merge into the config entry: user id,
+    session token (AuthToken), template id and a fresh device session id.
+    """
+    card = str(conf[CONF_CARD_NUMBER]).strip()
+    headers = {
+        "content-type": "application/json; charset=utf-8",
+        "accept": "application/json, text/javascript, */*; q=0.01",
+        "accept-language": "en-AU,en;q=0.9",
+        "user-agent": LOGIN_USER_AGENT,
+        "origin": ORIGIN,
+        "referer": f"{ORIGIN}/v4/Auth.aspx",
+        "x-requested-with": "XMLHttpRequest",
+    }
+    body = {
+        "AppID": conf[CONF_APP_ID],
+        "TemplateID": conf[CONF_APP_ID],
+        "DeviceID": conf[CONF_DEVICE_ID],
+        "Locale": conf.get(CONF_LOCALE, DEFAULT_LOCALE),
+        "UserID": card,
+        "Request": {
+            "UserID": card,
+            "Password": conf[CONF_PIN],
+            "StoreCredentials": False,
+            "Name": "",
+        },
+    }
+    data = await _post(session, LOGIN_URL, headers, body, failure_is_auth=True)
+
+    users = [u for u in (data.get("Detail") or []) if isinstance(u, dict)]
+    user = (
+        next((u for u in users if str(u.get("UserID")) == card), None)
+        or next((u for u in users if u.get("isPrimary")), None)
+        or (users[0] if users else None)
+    )
+    if user is None:
+        raise ApiError("Login response contained no account")
+
+    token = user.get("AuthToken") or next(
+        (u["AuthToken"] for u in users if u.get("AuthToken")), None
+    )
+    if not token:
+        raise AuthError("Login response contained no AuthToken")
+
+    return {
+        CONF_USER_ID: str(user.get("UserID") or card),
+        CONF_SESSION: token,
+        CONF_TEMPLATE_ID: user.get("InstitutionAppID") or conf[CONF_APP_ID],
+        CONF_DEVICE_SESSION: str(uuid.uuid4()),
+    }
+
+
+async def async_get_holds(
+    session: aiohttp.ClientSession, conf: Mapping[str, Any]
+) -> list[dict[str, Any]]:
+    """Fetch and normalise the user's holds."""
+    headers = {
+        "content-type": "application/json; charset=utf-8",
+        "accept": "application/json, text/javascript, */*; q=0.01",
+        "accept-language": "en-AU,en;q=0.9",
+        "user-agent": USER_AGENT,
+        "x-apppackage": APP_PACKAGE,
+        "x-appversion": APP_VERSION,
+        "x-appbuild": APP_BUILD,
+        "x-devicesession": conf[CONF_DEVICE_SESSION],
+        "x-session": conf[CONF_SESSION],
+    }
+    body = {
+        "AppID": conf[CONF_APP_ID],
+        "TemplateID": conf[CONF_TEMPLATE_ID],
+        "SessionID": conf[CONF_DEVICE_SESSION],
+        "DeviceID": conf[CONF_DEVICE_ID],
+        "Locale": conf.get(CONF_LOCALE, DEFAULT_LOCALE),
+        "UserID": conf[CONF_USER_ID],
+        "Request": {"UserID": conf[CONF_USER_ID]},
+    }
+    data = await _post(session, HOLDS_URL, headers, body, failure_is_auth=False)
+    return [_normalise(item) for item in (data.get("Detail") or [])]
