@@ -7,14 +7,18 @@ BASE_URL = f"{ORIGIN}/v4/Cat.asmx"
 HOLDS_URL = f"{BASE_URL}/HoldsGet"
 LOGIN_URL = f"{BASE_URL}/LoginPreSession"
 
+# Built into the Libraries Victoria app (au.com.solus.LibrariesVictoria); the
+# same for every user of that app, so it is not asked for in the setup form.
+APP_ID = "1c3fdc5a-d172-4cf3-84f9-168b0a79633f"
+
 # Entered by the user
 CONF_CARD_NUMBER = "card_number"
 CONF_PIN = "pin"
-CONF_APP_ID = "app_id"
 CONF_LOCALE = "locale"
 CONF_SCAN_INTERVAL = "scan_interval"  # minutes (options)
 
-# Generated / derived at login and kept in the config entry
+# Generated / derived and kept in the config entry
+CONF_APP_ID = "app_id"
 CONF_DEVICE_ID = "device_id"
 CONF_USER_ID = "user_id"
 CONF_TEMPLATE_ID = "template_id"
