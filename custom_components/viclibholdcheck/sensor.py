@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+import hashlib
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -19,7 +20,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
-from .coordinator import HoldsCoordinator, LibraryConfigEntry
+from .coordinator import HoldsCoordinator, LibraryConfigEntry, get_accounts
 
 Holds = list[dict[str, Any]]
 
@@ -95,17 +96,34 @@ SENSORS: tuple[HoldSensorDescription, ...] = (
 )
 
 
+def _short_id(user_id: str) -> str:
+    """Stable short id so card numbers don't end up in registry identifiers."""
+    return hashlib.sha1(user_id.encode()).hexdigest()[:10]  # noqa: S324
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: LibraryConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     coordinator = entry.runtime_data
-    async_add_entities(HoldSensor(coordinator, entry, d) for d in SENSORS)
+    accounts = get_accounts(entry)
+    async_add_entities(
+        HoldSensor(
+            coordinator,
+            entry,
+            account,
+            description,
+            is_main=index == 0,
+            multi=len(accounts) > 1,
+        )
+        for index, account in enumerate(accounts)
+        for description in SENSORS
+    )
 
 
 class HoldSensor(CoordinatorEntity[HoldsCoordinator], SensorEntity):
-    """A holds summary sensor."""
+    """A holds summary sensor for one library account."""
 
     _attr_has_entity_name = True
     entity_description: HoldSensorDescription
@@ -114,23 +132,47 @@ class HoldSensor(CoordinatorEntity[HoldsCoordinator], SensorEntity):
         self,
         coordinator: HoldsCoordinator,
         entry: LibraryConfigEntry,
+        account: dict[str, str],
         description: HoldSensorDescription,
+        *,
+        is_main: bool,
+        multi: bool,
     ) -> None:
         super().__init__(coordinator)
         self.entity_description = description
-        self._attr_unique_id = f"{entry.entry_id}_{description.key}"
+        self._user_id = account["user_id"]
+
+        # The main account keeps the ids used before linked accounts existed.
+        if is_main:
+            self._attr_unique_id = f"{entry.entry_id}_{description.key}"
+            device_id = entry.entry_id
+        else:
+            short = _short_id(self._user_id)
+            self._attr_unique_id = f"{entry.entry_id}_{short}_{description.key}"
+            device_id = f"{entry.entry_id}_{short}"
+
         self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry.entry_id)},
-            name="Library holds",
+            identifiers={(DOMAIN, device_id)},
+            name=f"Library holds ({account['name']})" if multi else "Library holds",
             entry_type=DeviceEntryType.SERVICE,
         )
 
     @property
+    def available(self) -> bool:
+        return super().available and self._user_id in (self.coordinator.data or {})
+
+    @property
     def native_value(self) -> Any:
-        return self.entity_description.value_fn(self.coordinator.data)
+        holds = (self.coordinator.data or {}).get(self._user_id)
+        if holds is None:
+            return None
+        return self.entity_description.value_fn(holds)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
         if self.entity_description.attrs_fn is None:
             return None
-        return self.entity_description.attrs_fn(self.coordinator.data)
+        holds = (self.coordinator.data or {}).get(self._user_id)
+        if holds is None:
+            return None
+        return self.entity_description.attrs_fn(holds)
