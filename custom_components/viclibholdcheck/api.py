@@ -16,6 +16,7 @@ from .const import (
     APP_PACKAGE,
     APP_VERSION,
     CHECK_SESSION_URL,
+    CONF_ACCOUNTS,
     CONF_APP_ID,
     CONF_CARD_NUMBER,
     CONF_DEVICE_ID,
@@ -67,6 +68,12 @@ def _parse_ms_date(value: str | None) -> datetime | None:
     if not match:
         return None
     return datetime.fromtimestamp(int(match.group(1)) / 1000, tz=UTC)
+
+
+def _account_name(user: Mapping[str, Any]) -> str:
+    name = str(user.get("FirstName") or user.get("UserName") or user.get("UserID"))
+    name = name.strip()
+    return name.capitalize() if name.islower() else name
 
 
 def _normalise(raw: Mapping[str, Any]) -> dict[str, Any]:
@@ -147,7 +154,8 @@ async def async_authenticate(
 
     Two calls, as the app does: LoginPreSession (card + PIN -> AuthToken), then
     LoginCheckSession (AuthToken -> SessionID). Returns the values to merge into
-    the config entry: user id, session token, template id and session id.
+    the config entry: user id, session token, template id, session id and the
+    list of accounts (the logged-in account first, then any linked accounts).
     """
     card = str(conf[CONF_CARD_NUMBER]).strip()
     locale = conf.get(CONF_LOCALE, DEFAULT_LOCALE)
@@ -231,18 +239,30 @@ async def async_authenticate(
     if not session_id:
         raise ApiError("Session check response contained no SessionID")
 
+    user_id = str(user.get("UserID") or card)
+    accounts = [{"user_id": user_id, "name": _account_name(user)}]
+    accounts += [
+        {"user_id": str(u["UserID"]), "name": _account_name(u)}
+        for u in users
+        if u.get("UserID") and str(u["UserID"]) != user_id
+    ]
+
     return {
-        CONF_USER_ID: str(user.get("UserID") or card),
+        CONF_USER_ID: user_id,
         CONF_SESSION: token,
         CONF_TEMPLATE_ID: user.get("InstitutionAppID") or conf[CONF_APP_ID],
         CONF_DEVICE_SESSION: session_id,
+        CONF_ACCOUNTS: accounts,
     }
 
 
 async def async_get_holds(
-    session: aiohttp.ClientSession, conf: Mapping[str, Any]
+    session: aiohttp.ClientSession,
+    conf: Mapping[str, Any],
+    user_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Fetch and normalise the user's holds."""
+    """Fetch and normalise holds for one account (default: the logged-in one)."""
+    uid = user_id or conf[CONF_USER_ID]
     headers = {
         "content-type": "application/json; charset=utf-8",
         "accept": "application/json, text/javascript, */*; q=0.01",
@@ -260,8 +280,8 @@ async def async_get_holds(
         "SessionID": conf[CONF_DEVICE_SESSION],
         "DeviceID": conf[CONF_DEVICE_ID],
         "Locale": conf.get(CONF_LOCALE, DEFAULT_LOCALE),
-        "UserID": conf[CONF_USER_ID],
-        "Request": {"UserID": conf[CONF_USER_ID]},
+        "UserID": uid,
+        "Request": {"UserID": uid},
     }
     data = await _post(session, HOLDS_URL, headers, body, failure_is_auth=False)
     return [_normalise(item) for item in (data.get("Detail") or [])]
