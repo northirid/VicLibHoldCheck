@@ -6,6 +6,7 @@ ORIGIN = "https://process-m-apac2.sol.us"
 BASE_URL = f"{ORIGIN}/v4/Cat.asmx"
 HOLDS_URL = f"{BASE_URL}/HoldsGet"
 LOGIN_URL = f"{BASE_URL}/LoginPreSession"
+CHECK_SESSION_URL = f"{BASE_URL}/LoginCheckSession"
 
 # Built into the Libraries Victoria app (au.com.solus.LibrariesVictoria); the
 # same for every user of that app, so it is not asked for in the setup form.
@@ -22,8 +23,8 @@ CONF_APP_ID = "app_id"
 CONF_DEVICE_ID = "device_id"
 CONF_USER_ID = "user_id"
 CONF_TEMPLATE_ID = "template_id"
-CONF_SESSION = "session"  # sent as the x-session header
-CONF_DEVICE_SESSION = "device_session"  # x-devicesession header and body SessionID
+CONF_SESSION = "session"  # AuthToken, sent as the x-session header
+CONF_DEVICE_SESSION = "device_session"  # SessionID from LoginCheckSession
 
 DEFAULT_LOCALE = "en-AU"
 DEFAULT_SCAN_INTERVAL = 60
@@ -38,5 +39,21 @@ LOGIN_USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"
 )
+
+ZERO_GUID = "00000000-0000-0000-0000-000000000000"
+
+# Device details the app reports in LoginCheckSession.
+DEVICE_INFO = {
+    "NetworkType": "WiFi",
+    "PlatType": "iOS",
+    "PlatVer": "27.2.1",
+    "PlatModel": "iPad15,7",
+    "ScreenW": 820,
+    "ScreenH": 1180,
+    "ScreenAW": 820,
+    "ScreenAH": 1180,
+    "DPR": 2,
+    "DName": "iPad",
+}
 
 EVENT_HOLD_READY = "viclibholdcheck_hold_ready"
