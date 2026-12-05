@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import logging
 from typing import Any
 import uuid
 
@@ -41,6 +42,8 @@ from .const import (
     MIN_SCAN_INTERVAL,
 )
 
+_LOGGER = logging.getLogger(__name__)
+
 _SECRET = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
 
 USER_SCHEMA = vol.Schema(
@@ -69,12 +72,16 @@ class LibraryHoldsConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> tuple[dict[str, Any] | None, str | None]:
         """Log in and prove the new session works. Returns (updates, error)."""
         http = async_get_clientsession(self.hass)
+        step = "login"
         try:
             updates = await async_authenticate(http, data)
+            step = "holds request"
             await async_get_holds(http, {**data, **updates})
-        except AuthError:
+        except AuthError as err:
+            _LOGGER.warning("Library %s rejected: %s", step, err)
             return None, "invalid_auth"
-        except ApiError:
+        except ApiError as err:
+            _LOGGER.warning("Library %s failed: %s", step, err)
             return None, "cannot_connect"
         return updates, None
 
