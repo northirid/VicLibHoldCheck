@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import UTC, datetime
+import json
 import random
 import re
 from typing import Any
@@ -33,6 +34,7 @@ from .const import (
 )
 
 _DATE_RE = re.compile(r"/Date\((-?\d+)")
+_TOKEN_RE = re.compile(r'("AuthToken"\s*:\s*")[^"]*(")', re.IGNORECASE)
 _AUTH_HINTS = ("session", "login", "logged", "token", "auth", "expired")
 
 
@@ -42,6 +44,15 @@ class ApiError(Exception):
 
 class AuthError(ApiError):
     """Credentials or session rejected."""
+
+
+def _snippet(text: str, limit: int = 300) -> str:
+    """Short, token-redacted preview of a response body for error messages."""
+    text = _TOKEN_RE.sub(r"\1<redacted>\2", text)
+    text = " ".join(text.split())
+    if len(text) > limit:
+        text = text[:limit] + "..."
+    return repr(text)
 
 
 def _parse_ms_date(value: str | None) -> datetime | None:
@@ -88,17 +99,28 @@ async def _post(
             json=body,
             timeout=aiohttp.ClientTimeout(total=30),
         ) as resp:
-            if resp.status in (401, 403):
-                raise AuthError(f"HTTP {resp.status}")
-            if resp.status >= 400:
-                raise ApiError(f"HTTP {resp.status}")
-            payload = await resp.json(content_type=None)
+            status = resp.status
+            content_type = resp.headers.get("content-type", "")
+            text = await resp.text()
     except (aiohttp.ClientError, TimeoutError, ValueError) as err:
         raise ApiError(str(err)) from err
 
+    if status in (401, 403):
+        raise AuthError(f"HTTP {status}: {_snippet(text)}")
+    if status >= 400:
+        raise ApiError(f"HTTP {status}: {_snippet(text)}")
+
+    try:
+        payload = json.loads(text)
+    except ValueError as err:
+        raise ApiError(
+            f"Response was not valid JSON (HTTP {status}, {content_type}): "
+            f"{_snippet(text)}"
+        ) from err
+
     data = payload.get("d") if isinstance(payload, dict) else None
     if not isinstance(data, dict):
-        raise ApiError("Unexpected response shape")
+        raise ApiError(f"Unexpected response shape: {_snippet(text)}")
 
     if data.get("status") != "success":
         message = str(data.get("statusmessage") or data.get("status") or "")
