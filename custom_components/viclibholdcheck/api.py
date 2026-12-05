@@ -8,7 +8,6 @@ import json
 import random
 import re
 from typing import Any
-import uuid
 
 import aiohttp
 
@@ -16,6 +15,7 @@ from .const import (
     APP_BUILD,
     APP_PACKAGE,
     APP_VERSION,
+    CHECK_SESSION_URL,
     CONF_APP_ID,
     CONF_CARD_NUMBER,
     CONF_DEVICE_ID,
@@ -26,15 +26,19 @@ from .const import (
     CONF_TEMPLATE_ID,
     CONF_USER_ID,
     DEFAULT_LOCALE,
+    DEVICE_INFO,
     HOLDS_URL,
     LOGIN_URL,
     LOGIN_USER_AGENT,
     ORIGIN,
     USER_AGENT,
+    ZERO_GUID,
 )
 
 _DATE_RE = re.compile(r"/Date\((-?\d+)")
 _TOKEN_RE = re.compile(r'("AuthToken"\s*:\s*")[^"]*(")', re.IGNORECASE)
+# The service answers an unaccepted session with this (invalid JSON) stub.
+_STUB_RE = re.compile(r"""^\{\s*['"]d['"]\s*:\s*\{\s*\}\s*\}$""")
 _AUTH_HINTS = ("session", "login", "logged", "token", "auth", "expired")
 
 
@@ -113,6 +117,8 @@ async def _post(
     try:
         payload = json.loads(text)
     except ValueError as err:
+        if _STUB_RE.match(text.strip()):
+            raise AuthError("Session not accepted by the library service") from err
         raise ApiError(
             f"Response was not valid JSON (HTTP {status}, {content_type}): "
             f"{_snippet(text)}"
@@ -121,6 +127,9 @@ async def _post(
     data = payload.get("d") if isinstance(payload, dict) else None
     if not isinstance(data, dict):
         raise ApiError(f"Unexpected response shape: {_snippet(text)}")
+
+    if not data:
+        raise AuthError("Session not accepted by the library service")
 
     if data.get("status") != "success":
         message = str(data.get("statusmessage") or data.get("status") or "")
@@ -136,10 +145,14 @@ async def async_authenticate(
 ) -> dict[str, Any]:
     """Log in with card number + PIN.
 
-    Returns the derived values to merge into the config entry: user id,
-    session token (AuthToken), template id and a fresh device session id.
+    Two calls, as the app does: LoginPreSession (card + PIN -> AuthToken), then
+    LoginCheckSession (AuthToken -> SessionID). Returns the values to merge into
+    the config entry: user id, session token, template id and session id.
     """
     card = str(conf[CONF_CARD_NUMBER]).strip()
+    locale = conf.get(CONF_LOCALE, DEFAULT_LOCALE)
+
+    # Step 1: LoginPreSession
     headers = {
         "content-type": "application/json; charset=utf-8",
         "accept": "application/json, text/javascript, */*; q=0.01",
@@ -153,7 +166,7 @@ async def async_authenticate(
         "AppID": conf[CONF_APP_ID],
         "TemplateID": conf[CONF_APP_ID],
         "DeviceID": conf[CONF_DEVICE_ID],
-        "Locale": conf.get(CONF_LOCALE, DEFAULT_LOCALE),
+        "Locale": locale,
         "UserID": card,
         "Request": {
             "UserID": card,
@@ -179,11 +192,50 @@ async def async_authenticate(
     if not token:
         raise AuthError("Login response contained no AuthToken")
 
+    # Step 2: LoginCheckSession (turns the AuthToken into a SessionID)
+    headers = {
+        "content-type": "application/json; charset=utf-8",
+        "accept": "application/json, text/javascript, */*; q=0.01",
+        "accept-language": "en-AU,en;q=0.9",
+        "user-agent": USER_AGENT,
+        "x-apppackage": APP_PACKAGE,
+        "x-appversion": APP_VERSION,
+        "x-appbuild": APP_BUILD,
+        "x-devicesession": ZERO_GUID,
+        "x-session": token,
+    }
+    body = {
+        "AppID": conf[CONF_APP_ID],
+        "TemplateID": conf[CONF_APP_ID],
+        "SessionID": ZERO_GUID,
+        "DeviceID": conf[CONF_DEVICE_ID],
+        "Locale": locale,
+        "UserID": "",
+        "Request": {
+            "AppID": conf[CONF_APP_ID],
+            "TemplateID": conf[CONF_APP_ID],
+            "DeviceID": conf[CONF_DEVICE_ID],
+            "AppVersion": APP_VERSION,
+            "PackageName": APP_PACKAGE,
+            **DEVICE_INFO,
+            "Locale": locale,
+            "AppBuild": APP_BUILD,
+            "AuthToken": token,
+        },
+    }
+    data = await _post(
+        session, CHECK_SESSION_URL, headers, body, failure_is_auth=True
+    )
+    detail2 = data.get("Detail2")
+    session_id = detail2.get("SessionID") if isinstance(detail2, dict) else None
+    if not session_id:
+        raise ApiError("Session check response contained no SessionID")
+
     return {
         CONF_USER_ID: str(user.get("UserID") or card),
         CONF_SESSION: token,
         CONF_TEMPLATE_ID: user.get("InstitutionAppID") or conf[CONF_APP_ID],
-        CONF_DEVICE_SESSION: str(uuid.uuid4()),
+        CONF_DEVICE_SESSION: session_id,
     }
 
 
