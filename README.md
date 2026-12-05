@@ -2,9 +2,9 @@
 
 Home Assistant custom integration that logs in to your Victorian public library account (the **Libraries Victoria** app, powered by Solus) and tells you when a hold is **ready for pickup**.
 
-> Unofficial. It talks to the same private endpoints the mobile app uses (`Cat.asmx/LoginPreSession` and `Cat.asmx/HoldsGet`). It may break whenever the app or service changes. Personal use only, and keep the poll interval gentle.
+> Unofficial. It talks to the same private endpoints the mobile app uses (`Cat.asmx`: `LoginPreSession`, `LoginCheckSession`, `HoldsGet`). It may break whenever the app or service changes. Personal use only, and keep the poll interval gentle.
 
-> **Status: early / untested.** The login flow was written from one captured request and one captured response. If setup fails, see *Troubleshooting*.
+> **Status: early / untested in Home Assistant.** The login flow was reconstructed from captured app traffic. If setup fails, see *Troubleshooting*.
 
 ## Install
 
@@ -22,9 +22,17 @@ Then: Settings → Devices & services → Add integration → *Victorian Librari
 | PIN | Your library PIN |
 | Locale | Default `en-AU` |
 
-The integration generates its own device ID, logs in, and keeps the resulting session token. When the library rejects the session it logs in again automatically.
-
 **Credentials:** your card number and PIN are stored in Home Assistant's config entry (`.storage`, not encrypted). The login registers a new "device" on your library account, which will appear in the account's device list.
+
+## How it logs in
+
+The same three steps the app uses:
+
+1. `LoginPreSession`: card number + PIN → `AuthToken` (sent as the `x-session` header afterwards).
+2. `LoginCheckSession`: `AuthToken` → `SessionID` (sent as `x-devicesession` and `SessionID` afterwards).
+3. `HoldsGet`: lists your holds. The `TemplateID` for this call is the account's `InstitutionAppID`.
+
+When the library stops accepting the session (it replies with an empty `{'d': {}}`), the integration logs in again automatically.
 
 ## Entities
 
@@ -61,11 +69,6 @@ Poll interval: 15–1440 minutes (default 60).
 
 If the login is rejected, Home Assistant stops polling and asks you to re-authenticate (enter the PIN again). It does **not** retry a failed login in a loop, so a bad PIN can't lock your card through repeated attempts.
 
-Assumptions made from the captured traffic, any of which may need adjusting:
+Failures during setup are logged as warnings under `custom_components.viclibholdcheck` (Settings → System → Logs), including a short, token-redacted preview of the library's reply.
 
-- The `AppID` is a fixed value built into the Libraries Victoria app (see `const.py`).
-- The login response lists accounts under `d.Detail`, and the session token is that account's `AuthToken`, sent as the `x-session` header on later calls.
-- `TemplateID` for later calls is the account's `InstitutionAppID`.
-- `x-devicesession` / `SessionID` is a client-generated UUID.
-
-Enable debug logging for `custom_components.viclibholdcheck` to see failures.
+Only your own account's holds are read. Linked family accounts are not included.
