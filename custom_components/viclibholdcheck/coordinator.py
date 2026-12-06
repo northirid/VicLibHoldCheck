@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import timedelta
 import logging
+import time
 from typing import Any
 
 import aiohttp
@@ -32,6 +33,10 @@ _LOGGER = logging.getLogger(__name__)
 type LibraryConfigEntry = ConfigEntry[HoldsCoordinator]
 
 Holds = list[dict[str, Any]]
+
+# Minimum gap between "fresh login to fix linked accounts" attempts. Every login
+# registers a device on the library account, so don't do it on every poll.
+LINKED_RELOGIN_INTERVAL = 6 * 60 * 60
 
 
 def get_accounts(entry: ConfigEntry) -> list[dict[str, str]]:
@@ -71,6 +76,7 @@ class HoldsCoordinator(DataUpdateCoordinator[dict[str, Holds]]):
             hass, 1, f"{DOMAIN}.{entry.entry_id}"
         )
         self._notified: set[str] = set()
+        self._last_linked_login: float | None = None
 
     async def _async_setup(self) -> None:
         stored = await self._store.async_load()
@@ -85,22 +91,49 @@ class HoldsCoordinator(DataUpdateCoordinator[dict[str, Holds]]):
         conf.update(await async_authenticate(http, conf))
         self.hass.config_entries.async_update_entry(self.config_entry, data=conf)
 
+    def _may_refresh_for_linked(self) -> bool:
+        last = self._last_linked_login
+        return last is None or time.monotonic() - last > LINKED_RELOGIN_INTERVAL
+
+    async def _async_fetch_linked(
+        self,
+        http: aiohttp.ClientSession,
+        conf: dict[str, Any],
+        accounts: list[dict[str, str]],
+        result: dict[str, Holds],
+    ) -> list[tuple[str, ApiError]]:
+        """Fetch linked accounts into ``result``; return the ones that failed."""
+        failed: list[tuple[str, ApiError]] = []
+        for account in accounts:
+            uid = account["user_id"]
+            try:
+                result[uid] = await async_get_holds(http, conf, uid)
+            except ApiError as err:
+                failed.append((account["name"], err))
+                result.pop(uid, None)
+                if self.data and uid in self.data:
+                    result[uid] = self.data[uid]  # keep the last known state
+        return failed
+
     async def _async_fetch(self) -> dict[str, Holds]:
         """Fetch holds for every account, logging in again if needed."""
         http = async_get_clientsession(self.hass)
         conf = dict(self.config_entry.data)
+        fresh_login = False
 
         # Learn the linked accounts on first run after the option is switched on.
         if self.config_entry.options.get(CONF_INCLUDE_LINKED) and not conf.get(
             CONF_ACCOUNTS
         ):
             await self._async_login(http, conf)
+            fresh_login = True
 
         try:
             main = await async_get_holds(http, conf)
         except AuthError as err:
             _LOGGER.debug("Session rejected (%s); logging in again", err)
             await self._async_login(http, conf)
+            fresh_login = True
             try:
                 main = await async_get_holds(http, conf)
             except AuthError:
@@ -111,17 +144,27 @@ class HoldsCoordinator(DataUpdateCoordinator[dict[str, Holds]]):
 
         accounts = get_accounts(self.config_entry)
         result: dict[str, Holds] = {accounts[0]["user_id"]: main}
+        failed = await self._async_fetch_linked(http, conf, accounts[1:], result)
 
-        for account in accounts[1:]:
-            uid = account["user_id"]
+        # The session may predate a change to the linked accounts (e.g. they were
+        # removed and re-added in the app). Log in once more, at most every few
+        # hours, which also refreshes the stored list of linked accounts.
+        if failed and not fresh_login and self._may_refresh_for_linked():
+            self._last_linked_login = time.monotonic()
+            _LOGGER.info("Linked accounts failed; logging in again to refresh them")
             try:
-                result[uid] = await async_get_holds(http, conf, uid)
+                await self._async_login(http, conf)
             except ApiError as err:
-                _LOGGER.warning(
-                    "Could not read holds for %s: %s", account["name"], err
+                _LOGGER.warning("Fresh login for linked accounts failed: %s", err)
+            else:
+                accounts = get_accounts(self.config_entry)
+                result = {accounts[0]["user_id"]: main}
+                failed = await self._async_fetch_linked(
+                    http, conf, accounts[1:], result
                 )
-                if self.data and uid in self.data:
-                    result[uid] = self.data[uid]  # keep the last known state
+
+        for name, err in failed:
+            _LOGGER.warning("Could not read holds for %s: %s", name, err)
         return result
 
     async def _async_update_data(self) -> dict[str, Holds]:
