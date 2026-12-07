@@ -30,17 +30,19 @@ If your account has linked accounts (the app shows everyone's holds after you lo
 
 Turn this on for the main account only. A linked account's own entry would otherwise duplicate the whole family. If you already set up each person separately, keep the main entry, enable the option on it, and delete the others.
 
-If the library refuses to return one linked account's holds, that account is skipped (a warning is logged) and the others keep working.
+The list of linked accounts is re-read from the library on every startup/reload of the integration and every 6 hours, so accounts that are added or removed in the app are picked up (the integration reloads itself to add or remove their devices). This uses the saved session and does not need your PIN. To force it immediately, reload the integration.
+
+If the library refuses to return one linked account's holds, that account is skipped (a warning is logged) and the others keep working. If linked accounts are enabled but the library lists none, a warning says so.
 
 ## How it logs in
 
-The same three steps the app uses:
+The same steps the app uses:
 
 1. `LoginPreSession`: card number + PIN → `AuthToken` (sent as the `x-session` header afterwards).
-2. `LoginCheckSession`: `AuthToken` → `SessionID` (sent as `x-devicesession` and `SessionID` afterwards).
+2. `LoginCheckSession`: `AuthToken` → `SessionID` (sent as `x-devicesession` and `SessionID` afterwards) and the list of accounts.
 3. `HoldsGet`: lists holds for an account. The `TemplateID` for this call is the account's `InstitutionAppID`. Linked accounts use the same session with their own user id.
 
-When the library stops accepting the session (it replies with an empty `{'d': {}}`), the integration logs in again automatically.
+When the library stops accepting the session (it replies with an empty `{'d': {}}`), the integration first repeats step 2 with the saved `AuthToken`, and only if that is rejected does it log in again with your card number and PIN.
 
 ## Entities (per account)
 
@@ -80,4 +82,4 @@ automation:
 
 If the login is rejected, Home Assistant stops polling and asks you to re-authenticate (enter the PIN again). It does **not** retry a failed login in a loop, so a bad PIN can't lock your card through repeated attempts.
 
-Failures during setup are logged as warnings under `custom_components.viclibholdcheck` (Settings → System → Logs), including a short, token-redacted preview of the library's reply.
+Failures are logged as warnings under `custom_components.viclibholdcheck` (Settings → System → Logs), including a short, token-redacted preview of the library's reply. For more detail, enable debug logging for that logger.
