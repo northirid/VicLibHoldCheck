@@ -76,6 +76,22 @@ def _account_name(user: Mapping[str, Any]) -> str:
     return name.capitalize() if name.islower() else name
 
 
+def _accounts_from(
+    users: list[dict[str, Any]], user_id: str
+) -> list[dict[str, str]]:
+    """The logged-in account first, then every other account in the list."""
+    main = next((u for u in users if str(u.get("UserID")) == user_id), None)
+    accounts = [
+        {"user_id": user_id, "name": _account_name(main) if main else "Library"}
+    ]
+    accounts += [
+        {"user_id": str(u["UserID"]), "name": _account_name(u)}
+        for u in users
+        if u.get("UserID") and str(u["UserID"]) != user_id
+    ]
+    return accounts
+
+
 def _normalise(raw: Mapping[str, Any]) -> dict[str, Any]:
     status = (raw.get("status") or "").strip()
     return {
@@ -147,60 +163,11 @@ async def _post(
     return data
 
 
-async def async_authenticate(
-    session: aiohttp.ClientSession, conf: Mapping[str, Any]
+async def _check_session(
+    session: aiohttp.ClientSession, conf: Mapping[str, Any], token: str
 ) -> dict[str, Any]:
-    """Log in with card number + PIN.
-
-    Two calls, as the app does: LoginPreSession (card + PIN -> AuthToken), then
-    LoginCheckSession (AuthToken -> SessionID). Returns the values to merge into
-    the config entry: user id, session token, template id, session id and the
-    list of accounts (the logged-in account first, then any linked accounts).
-    """
-    card = str(conf[CONF_CARD_NUMBER]).strip()
+    """LoginCheckSession: turns an AuthToken into a SessionID and account list."""
     locale = conf.get(CONF_LOCALE, DEFAULT_LOCALE)
-
-    # Step 1: LoginPreSession
-    headers = {
-        "content-type": "application/json; charset=utf-8",
-        "accept": "application/json, text/javascript, */*; q=0.01",
-        "accept-language": "en-AU,en;q=0.9",
-        "user-agent": LOGIN_USER_AGENT,
-        "origin": ORIGIN,
-        "referer": f"{ORIGIN}/v4/Auth.aspx",
-        "x-requested-with": "XMLHttpRequest",
-    }
-    body = {
-        "AppID": conf[CONF_APP_ID],
-        "TemplateID": conf[CONF_APP_ID],
-        "DeviceID": conf[CONF_DEVICE_ID],
-        "Locale": locale,
-        "UserID": card,
-        "Request": {
-            "UserID": card,
-            "Password": conf[CONF_PIN],
-            "StoreCredentials": False,
-            "Name": "",
-        },
-    }
-    data = await _post(session, LOGIN_URL, headers, body, failure_is_auth=True)
-
-    users = [u for u in (data.get("Detail") or []) if isinstance(u, dict)]
-    user = (
-        next((u for u in users if str(u.get("UserID")) == card), None)
-        or next((u for u in users if u.get("isPrimary")), None)
-        or (users[0] if users else None)
-    )
-    if user is None:
-        raise ApiError("Login response contained no account")
-
-    token = user.get("AuthToken") or next(
-        (u["AuthToken"] for u in users if u.get("AuthToken")), None
-    )
-    if not token:
-        raise AuthError("Login response contained no AuthToken")
-
-    # Step 2: LoginCheckSession (turns the AuthToken into a SessionID)
     headers = {
         "content-type": "application/json; charset=utf-8",
         "accept": "application/json, text/javascript, */*; q=0.01",
@@ -231,28 +198,95 @@ async def async_authenticate(
             "AuthToken": token,
         },
     }
-    data = await _post(
+    return await _post(
         session, CHECK_SESSION_URL, headers, body, failure_is_auth=True
     )
+
+
+def _session_id(data: Mapping[str, Any]) -> str:
     detail2 = data.get("Detail2")
     session_id = detail2.get("SessionID") if isinstance(detail2, dict) else None
     if not session_id:
         raise ApiError("Session check response contained no SessionID")
+    return str(session_id)
 
+
+async def async_refresh_session(
+    session: aiohttp.ClientSession, conf: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Re-run LoginCheckSession with the stored AuthToken (no PIN needed).
+
+    Returns a fresh SessionID and the current list of accounts, so linked
+    accounts that were added or removed in the app are picked up.
+    """
+    data = await _check_session(session, conf, conf[CONF_SESSION])
+    users = [u for u in (data.get("Detail") or []) if isinstance(u, dict)]
+    return {
+        CONF_DEVICE_SESSION: _session_id(data),
+        CONF_ACCOUNTS: _accounts_from(users, str(conf[CONF_USER_ID])),
+    }
+
+
+async def async_authenticate(
+    session: aiohttp.ClientSession, conf: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Log in with card number + PIN.
+
+    Two calls, as the app does: LoginPreSession (card + PIN -> AuthToken), then
+    LoginCheckSession (AuthToken -> SessionID). Returns the values to merge into
+    the config entry: user id, session token, template id, session id and the
+    list of accounts (the logged-in account first, then any linked accounts).
+    """
+    card = str(conf[CONF_CARD_NUMBER]).strip()
+
+    headers = {
+        "content-type": "application/json; charset=utf-8",
+        "accept": "application/json, text/javascript, */*; q=0.01",
+        "accept-language": "en-AU,en;q=0.9",
+        "user-agent": LOGIN_USER_AGENT,
+        "origin": ORIGIN,
+        "referer": f"{ORIGIN}/v4/Auth.aspx",
+        "x-requested-with": "XMLHttpRequest",
+    }
+    body = {
+        "AppID": conf[CONF_APP_ID],
+        "TemplateID": conf[CONF_APP_ID],
+        "DeviceID": conf[CONF_DEVICE_ID],
+        "Locale": conf.get(CONF_LOCALE, DEFAULT_LOCALE),
+        "UserID": card,
+        "Request": {
+            "UserID": card,
+            "Password": conf[CONF_PIN],
+            "StoreCredentials": False,
+            "Name": "",
+        },
+    }
+    data = await _post(session, LOGIN_URL, headers, body, failure_is_auth=True)
+
+    users = [u for u in (data.get("Detail") or []) if isinstance(u, dict)]
+    user = (
+        next((u for u in users if str(u.get("UserID")) == card), None)
+        or next((u for u in users if u.get("isPrimary")), None)
+        or (users[0] if users else None)
+    )
+    if user is None:
+        raise ApiError("Login response contained no account")
+
+    token = user.get("AuthToken") or next(
+        (u["AuthToken"] for u in users if u.get("AuthToken")), None
+    )
+    if not token:
+        raise AuthError("Login response contained no AuthToken")
+
+    checked = await _check_session(session, conf, token)
     user_id = str(user.get("UserID") or card)
-    accounts = [{"user_id": user_id, "name": _account_name(user)}]
-    accounts += [
-        {"user_id": str(u["UserID"]), "name": _account_name(u)}
-        for u in users
-        if u.get("UserID") and str(u["UserID"]) != user_id
-    ]
 
     return {
         CONF_USER_ID: user_id,
         CONF_SESSION: token,
         CONF_TEMPLATE_ID: user.get("InstitutionAppID") or conf[CONF_APP_ID],
-        CONF_DEVICE_SESSION: session_id,
-        CONF_ACCOUNTS: accounts,
+        CONF_DEVICE_SESSION: _session_id(checked),
+        CONF_ACCOUNTS: _accounts_from(users, user_id),
     }
 
 
