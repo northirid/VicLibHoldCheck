@@ -17,7 +17,13 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import ApiError, AuthError, async_authenticate, async_get_holds
+from .api import (
+    ApiError,
+    AuthError,
+    async_authenticate,
+    async_get_holds,
+    async_refresh_session,
+)
 from .const import (
     CONF_ACCOUNTS,
     CONF_INCLUDE_LINKED,
@@ -34,9 +40,9 @@ type LibraryConfigEntry = ConfigEntry[HoldsCoordinator]
 
 Holds = list[dict[str, Any]]
 
-# Minimum gap between "fresh login to fix linked accounts" attempts. Every login
-# registers a device on the library account, so don't do it on every poll.
-LINKED_RELOGIN_INTERVAL = 6 * 60 * 60
+# How often to re-read the list of linked accounts (and refresh the session)
+# when linked accounts are enabled. Also done once on every startup/reload.
+ACCOUNTS_REFRESH_INTERVAL = 6 * 60 * 60
 
 
 def get_accounts(entry: ConfigEntry) -> list[dict[str, str]]:
@@ -76,24 +82,40 @@ class HoldsCoordinator(DataUpdateCoordinator[dict[str, Holds]]):
             hass, 1, f"{DOMAIN}.{entry.entry_id}"
         )
         self._notified: set[str] = set()
-        self._last_linked_login: float | None = None
+        self._last_refresh: float | None = None
 
     async def _async_setup(self) -> None:
         stored = await self._store.async_load()
         self._notified = set((stored or {}).get("notified", []))
 
-    async def _async_login(
+    def _refresh_due(self) -> bool:
+        last = self._last_refresh
+        return last is None or time.monotonic() - last > ACCOUNTS_REFRESH_INTERVAL
+
+    async def _async_refresh_session(
         self, http: aiohttp.ClientSession, conf: dict[str, Any]
     ) -> None:
-        """Log in again and persist the new session (conf is updated in place)."""
-        # A failed login raises AuthError, which stops polling until re-auth,
-        # so a wrong PIN is never retried in a loop.
-        conf.update(await async_authenticate(http, conf))
+        """Refresh the session and account list; ``conf`` is updated in place.
+
+        Uses the stored AuthToken first (no PIN involved). Only if the library
+        rejects that does it fall back to a full card + PIN login. A rejected
+        login raises AuthError, which stops polling until re-auth, so a wrong
+        PIN is never retried in a loop.
+        """
+        self._last_refresh = time.monotonic()
+        before = [a["user_id"] for a in get_accounts(self.config_entry)]
+        try:
+            conf.update(await async_refresh_session(http, conf))
+        except AuthError as err:
+            _LOGGER.debug("Stored session rejected (%s); logging in again", err)
+            conf.update(await async_authenticate(http, conf))
         self.hass.config_entries.async_update_entry(self.config_entry, data=conf)
 
-    def _may_refresh_for_linked(self) -> bool:
-        last = self._last_linked_login
-        return last is None or time.monotonic() - last > LINKED_RELOGIN_INTERVAL
+        after = [a["user_id"] for a in get_accounts(self.config_entry)]
+        if after != before and self.data is not None:
+            # Entities are created per account at setup, so rebuild them.
+            _LOGGER.info("Linked accounts changed; reloading the integration")
+            self.hass.config_entries.async_schedule_reload(self.config_entry.entry_id)
 
     async def _async_fetch_linked(
         self,
@@ -101,70 +123,57 @@ class HoldsCoordinator(DataUpdateCoordinator[dict[str, Holds]]):
         conf: dict[str, Any],
         accounts: list[dict[str, str]],
         result: dict[str, Holds],
-    ) -> list[tuple[str, ApiError]]:
-        """Fetch linked accounts into ``result``; return the ones that failed."""
-        failed: list[tuple[str, ApiError]] = []
+    ) -> None:
+        """Fetch linked accounts into ``result``, skipping any that fail."""
         for account in accounts:
             uid = account["user_id"]
             try:
                 result[uid] = await async_get_holds(http, conf, uid)
             except ApiError as err:
-                failed.append((account["name"], err))
-                result.pop(uid, None)
+                _LOGGER.warning(
+                    "Could not read holds for %s: %s", account["name"], err
+                )
                 if self.data and uid in self.data:
                     result[uid] = self.data[uid]  # keep the last known state
-        return failed
 
     async def _async_fetch(self) -> dict[str, Holds]:
-        """Fetch holds for every account, logging in again if needed."""
+        """Fetch holds for every account, refreshing the session if needed."""
         http = async_get_clientsession(self.hass)
         conf = dict(self.config_entry.data)
-        fresh_login = False
+        include_linked = bool(self.config_entry.options.get(CONF_INCLUDE_LINKED))
+        refreshed = False
 
-        # Learn the linked accounts on first run after the option is switched on.
-        if self.config_entry.options.get(CONF_INCLUDE_LINKED) and not conf.get(
-            CONF_ACCOUNTS
-        ):
-            await self._async_login(http, conf)
-            fresh_login = True
+        if include_linked and self._refresh_due():
+            await self._async_refresh_session(http, conf)
+            refreshed = True
+            if len(get_accounts(self.config_entry)) == 1:
+                _LOGGER.warning(
+                    "Linked accounts are enabled, but the library lists no "
+                    "linked accounts for this login"
+                )
 
         try:
             main = await async_get_holds(http, conf)
         except AuthError as err:
-            _LOGGER.debug("Session rejected (%s); logging in again", err)
-            await self._async_login(http, conf)
-            fresh_login = True
+            if refreshed:
+                _LOGGER.warning(
+                    "Holds request was rejected immediately after a fresh session"
+                )
+                raise
+            _LOGGER.debug("Session rejected (%s); refreshing it", err)
+            await self._async_refresh_session(http, conf)
             try:
                 main = await async_get_holds(http, conf)
             except AuthError:
                 _LOGGER.warning(
-                    "Holds request was rejected immediately after a successful login"
+                    "Holds request was rejected immediately after a fresh session"
                 )
                 raise
 
         accounts = get_accounts(self.config_entry)
+        _LOGGER.debug("Reading holds for %d account(s)", len(accounts))
         result: dict[str, Holds] = {accounts[0]["user_id"]: main}
-        failed = await self._async_fetch_linked(http, conf, accounts[1:], result)
-
-        # The session may predate a change to the linked accounts (e.g. they were
-        # removed and re-added in the app). Log in once more, at most every few
-        # hours, which also refreshes the stored list of linked accounts.
-        if failed and not fresh_login and self._may_refresh_for_linked():
-            self._last_linked_login = time.monotonic()
-            _LOGGER.info("Linked accounts failed; logging in again to refresh them")
-            try:
-                await self._async_login(http, conf)
-            except ApiError as err:
-                _LOGGER.warning("Fresh login for linked accounts failed: %s", err)
-            else:
-                accounts = get_accounts(self.config_entry)
-                result = {accounts[0]["user_id"]: main}
-                failed = await self._async_fetch_linked(
-                    http, conf, accounts[1:], result
-                )
-
-        for name, err in failed:
-            _LOGGER.warning("Could not read holds for %s: %s", name, err)
+        await self._async_fetch_linked(http, conf, accounts[1:], result)
         return result
 
     async def _async_update_data(self) -> dict[str, Holds]:
