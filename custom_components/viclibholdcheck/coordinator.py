@@ -42,7 +42,7 @@ Holds = list[dict[str, Any]]
 
 # How often to re-read the list of linked accounts (and refresh the session)
 # when linked accounts are enabled. Also done once on every startup/reload.
-ACCOUNTS_REFRESH_INTERVAL = 6 * 60 * 60
+ACCOUNTS_REFRESH_INTERVAL = 24 * 60 * 60
 
 
 def get_accounts(entry: ConfigEntry) -> list[dict[str, str]]:
@@ -101,14 +101,22 @@ class HoldsCoordinator(DataUpdateCoordinator[dict[str, Holds]]):
         rejects that does it fall back to a full card + PIN login. A rejected
         login raises AuthError, which stops polling until re-auth, so a wrong
         PIN is never retried in a loop.
+
+        Each outcome is logged at INFO so the timing of every login is visible.
         """
         self._last_refresh = time.monotonic()
         before = [a["user_id"] for a in get_accounts(self.config_entry)]
         try:
             conf.update(await async_refresh_session(http, conf))
+            _LOGGER.info("Refreshed the library session from the saved token")
         except AuthError as err:
-            _LOGGER.debug("Stored session rejected (%s); logging in again", err)
+            _LOGGER.info(
+                "Saved library session was rejected (%s); logging in with "
+                "card number and PIN",
+                err,
+            )
             conf.update(await async_authenticate(http, conf))
+            _LOGGER.info("Logged in to the library with card number and PIN")
         self.hass.config_entries.async_update_entry(self.config_entry, data=conf)
 
         after = [a["user_id"] for a in get_accounts(self.config_entry)]
